@@ -29,7 +29,11 @@ METADATA: {"mood": "frustrated", "sources": ["kb-002", "kb-004"], "suggestAgent"
 
 export async function POST(req: Request) {
   try {
-    const { messages } = await req.json();
+    let body: unknown;
+    try { body = await req.json(); } catch {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const messages = body && typeof body === "object" && "messages" in body ? body.messages : undefined;
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return new Response(JSON.stringify({ error: "messages array required" }), {
@@ -38,12 +42,23 @@ export async function POST(req: Request) {
       });
     }
 
+    // Accept strings and the SDK's content-block array form.
+    const isBlock = (b: unknown): boolean => {
+      if (!b || typeof b !== "object" || !("type" in b) || typeof b.type !== "string") return false;
+      if (b.type === "text") return "text" in b && typeof b.text === "string";
+      // Other supported SDK blocks receive detailed validation from the provider.
+      return ["image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking", "server_tool_use", "web_search_tool_result"].includes(b.type);
+    };
+    const isContent = (c: unknown): boolean => typeof c === "string" ||
+      (Array.isArray(c) && c.length > 0 && c.every(isBlock));
+    if (messages.some((m: unknown) => !m || typeof m !== "object" ||
+      !("role" in m) || !("content" in m) ||
+      (m.role !== "user" && m.role !== "assistant") || !isContent(m.content))) {
+      return Response.json({ error: "Invalid chat messages" }, { status: 400 });
+    }
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
       return Response.json({ error: "Server API key is not configured" }, { status: 503 });
-    }
-    if (messages.some((m: unknown) => !m || typeof m !== "object" || !("role" in m) || !("content" in m) || !["user", "assistant"].includes(String(m.role)) || typeof m.content !== "string")) {
-      return Response.json({ error: "Invalid chat messages" }, { status: 400 });
     }
     const client = new Anthropic({ apiKey });
 
