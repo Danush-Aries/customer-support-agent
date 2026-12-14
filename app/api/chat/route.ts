@@ -1,10 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { searchKnowledgeBase } from "@/lib/rag";
 
-const client = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
-
 const MODEL = "claude-sonnet-4-6";
 
 // Stable system prompt — cached on the API side for repeated requests
@@ -41,6 +37,15 @@ export async function POST(req: Request) {
         headers: { "Content-Type": "application/json" },
       });
     }
+
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) {
+      return Response.json({ error: "Server API key is not configured" }, { status: 503 });
+    }
+    if (messages.some((m: unknown) => !m || typeof m !== "object" || !("role" in m) || !("content" in m) || !["user", "assistant"].includes(String(m.role)) || typeof m.content !== "string")) {
+      return Response.json({ error: "Invalid chat messages" }, { status: 400 });
+    }
+    const client = new Anthropic({ apiKey });
 
     // Get the latest user message for RAG search
     const lastUserMsg = [...messages]
