@@ -30,7 +30,24 @@ METADATA: {"mood": "frustrated", "sources": ["kb-002", "kb-004"], "suggestAgent"
 export async function POST(req: Request) {
   try {
     let body: unknown;
-    try { body = await req.json(); } catch {
+    // Read bounded bytes even when the client sends a chunked request.
+    const limit = 256 * 1024;
+    const reader = req.body?.getReader();
+    if (!reader) return Response.json({ error: "Empty request" }, { status: 400 });
+    const decoder = new TextDecoder();
+    let raw = "";
+    let received = 0;
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      received += chunk.value.byteLength;
+      if (received > limit) {
+        await reader.cancel();
+        return Response.json({ error: "Chat exceeds 256 KiB" }, { status: 413 });
+      }
+      raw += decoder.decode(chunk.value, { stream: true });
+    }
+    try { body = JSON.parse(raw + decoder.decode()); } catch {
       return Response.json({ error: "Invalid JSON" }, { status: 400 });
     }
     const messages = body && typeof body === "object" && "messages" in body ? body.messages : undefined;
@@ -45,13 +62,13 @@ export async function POST(req: Request) {
     // Accept strings and the SDK's content-block array form.
     const isBlock = (b: unknown): boolean => {
       if (!b || typeof b !== "object" || !("type" in b) || typeof b.type !== "string") return false;
-      if (b.type === "text") return "text" in b && typeof b.text === "string";
+      if (b.type === "text") return "text" in b && typeof b.text === "string" && b.text.trim().length > 0;
       // Other supported SDK blocks receive detailed validation from the provider.
       return ["image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking", "server_tool_use", "web_search_tool_result"].includes(b.type);
     };
-    const isContent = (c: unknown): boolean => typeof c === "string" ||
+    const isContent = (c: unknown): boolean => (typeof c === "string" && c.trim().length > 0) ||
       (Array.isArray(c) && c.length > 0 && c.every(isBlock));
-    if (messages.some((m: unknown) => !m || typeof m !== "object" ||
+    if (messages.at(-1)?.role !== "user" || messages.some((m: unknown) => !m || typeof m !== "object" ||
       !("role" in m) || !("content" in m) ||
       (m.role !== "user" && m.role !== "assistant") || !isContent(m.content))) {
       return Response.json({ error: "Invalid chat messages" }, { status: 400 });
@@ -117,9 +134,8 @@ export async function POST(req: Request) {
               },
             ],
             messages: messages as Anthropic.MessageParam[],
-          });
+          }, { signal: req.signal });
 
-          let thinkingBuffer = "";
           let textBuffer = "";
           let currentBlockType: string | null = null;
 
@@ -138,7 +154,6 @@ export async function POST(req: Request) {
                 event.delta.type === "thinking_delta" &&
                 event.delta.thinking
               ) {
-                thinkingBuffer += event.delta.thinking;
                 const e = JSON.stringify({
                   type: "thinking_delta",
                   delta: event.delta.thinking,
@@ -164,7 +179,7 @@ export async function POST(req: Request) {
             } else if (event.type === "message_stop") {
               // Parse the METADATA line from the complete text
               const metadataMatch = textBuffer.match(
-                /METADATA:\s*(\{[^}]+\})/
+                /(?:^|\n)METADATA:\s*(\{[^\n]+\})\s*$/
               );
               let mood: string = "neutral";
               let suggestAgent: boolean = false;
@@ -173,9 +188,13 @@ export async function POST(req: Request) {
               if (metadataMatch) {
                 try {
                   const meta = JSON.parse(metadataMatch[1]);
-                  mood = meta.mood ?? "neutral";
-                  suggestAgent = meta.suggestAgent ?? false;
-                  parsedSources = meta.sources ?? [];
+                  if (["frustrated", "neutral", "happy"].includes(meta.mood)) {
+                    mood = meta.mood;
+                  }
+                  suggestAgent = mood === "frustrated" && meta.suggestAgent === true;
+                  if (Array.isArray(meta.sources)) {
+                    parsedSources = articles.map(a => a.id).filter(id => meta.sources.includes(id));
+                  }
                 } catch {
                   // Ignore parse failures — defaults stand
                 }
@@ -193,10 +212,10 @@ export async function POST(req: Request) {
 
           controller.close();
         } catch (err) {
-          const errMsg =
-            err instanceof Anthropic.APIError
-              ? err.message
-              : "An error occurred while calling the Claude API";
+          if (req.signal.aborted) return;
+          const errMsg = err instanceof Anthropic.APIError && err.status === 429
+            ? "The provider is busy. Please wait before trying again."
+            : "Support is temporarily unavailable. Please try again.";
           const errEvent = JSON.stringify({ type: "error", message: errMsg });
           controller.enqueue(encoder.encode(`data: ${errEvent}\n\n`));
           controller.close();
@@ -207,12 +226,11 @@ export async function POST(req: Request) {
     return new Response(readable, {
       headers: {
         "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-store",
         Connection: "keep-alive",
       },
     });
-  } catch (err) {
-    console.error("Chat route error:", err);
+  } catch {
     return new Response(
       JSON.stringify({ error: "Internal server error" }),
       { status: 500, headers: { "Content-Type": "application/json" } }

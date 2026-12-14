@@ -1,106 +1,51 @@
-# Customer Support Agent — Streaming Claude, Extended Thinking, Auto-Escalation
+# Customer Support Agent
 
-> **A production-shape support chatbot: RAG over a 10-article knowledge base, mood detection on every reply, an auto-escalation banner when frustration doesn't resolve, extended-thinking blocks streamed live, and ephemeral prompt caching to keep the bill flat.**
+An example support chat for a SaaS help desk. Ask about password resets, billing, two-factor authentication or another topic in the [ten sample articles](data/knowledge-base.json). The conversation stays in browser memory until you reset it or reload the page.
 
-<p align="center">
-  <img src="https://img.shields.io/github/actions/workflow/status/Danush-Aries/customer-support-agent/ci.yml?branch=main&style=flat-square" alt="build">
-  <img src="https://img.shields.io/badge/license-MIT-00ff41?style=flat-square" alt="license">
-  <img src="https://img.shields.io/badge/made%20with-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="typescript">
-  <img src="https://img.shields.io/badge/Next.js-14-000000?style=flat-square&logo=nextdotjs&logoColor=white" alt="nextjs">
-  <img src="https://img.shields.io/badge/Claude-Sonnet%204.6-D97757?style=flat-square&logo=anthropic&logoColor=white" alt="claude">
-</p>
+## Run locally
 
-## Why this exists
+Use Node.js 22 or 24 and npm.
 
-Most "AI support" demos are one-shot Q&A with no state, no citations, and no way to catch the user hitting the roof before they churn. This one covers all three: every reply is classified `frustrated / neutral / happy` and shown as an emoji badge, unresolved frustration flips an auto-escalation banner offering a human handoff, and the extended-thinking panel streams Claude's reasoning live so a support engineer can audit what the model was doing before it answered. RAG over a 10-article KB with inline source chips so nothing is hallucinated policy.
-
-## Try it in 60 seconds
-
-```bash
+```sh
 git clone https://github.com/Danush-Aries/customer-support-agent.git
 cd customer-support-agent
-npm install
-
-cp .env.example .env.local            # add ANTHROPIC_API_KEY
-npm run dev                           # http://localhost:3000
+npm ci
+npm run dev
 ```
 
-## How it works
+Open [localhost:3000](http://localhost:3000). The interface runs without credentials. Sending a valid question without a key returns HTTP 503 with setup guidance.
 
-- **`app/api/chat/route.ts`** — Server-Sent Events streaming endpoint. Runs keyword search over `data/knowledge-base.json`, picks top-K articles, passes them as context to Claude Sonnet 4.6 with `cache_control: ephemeral` on system prompt + KB block so the input cost after turn 1 drops to near-zero.
-- **Extended thinking (streaming)** — `thinking` deltas from the API are piped into a collapsible panel in the message bubble; the answer streams in parallel underneath.
-- **Mood classifier** — each reply is tagged with a mood token that the UI maps to an emoji badge; simple, cheap, and works reliably enough to drive escalation logic.
-- **Auto-escalation banner** — when N consecutive replies come back `frustrated`, the UI surfaces a "talk to a human" CTA. Threshold is a single constant.
-- **RAG (`lib/rag.ts`)** — keyword search (deterministic, no embeddings, no vector DB). Fine for a 10-article KB; swap in `pgvector` when you outgrow it.
+For live replies, copy `.env.example` to `.env.local`, set the server-only `ANTHROPIC_API_KEY` and restart Next.js. Your Anthropic account needs access to Claude Sonnet 4.6. Requests can incur charges. Use sample data because messages, previous answers and retrieved article text go to the provider. Keep keys out of source control.
 
-```mermaid
-flowchart LR
-    U[User] -->|message| UI[Next.js Chat UI]
-    UI -->|POST /api/chat| API[API Route]
-    API -->|keyword search| KB[(knowledge-base.json<br/>10 articles)]
-    KB -->|top-K articles| API
-    API -->|stream w/ ephemeral cache| C[Claude Sonnet 4.6]
-    C -->|SSE: thinking + text + mood| UI
-    UI -->|render| U
+Try **How do I reset my password?** Look for an answer that cites the password reset article. Press Shift+Enter for a new line or use the reset button to clear the conversation.
+
+## Request flow
+
+1. The Next.js 16 chat page sends the conversation to `POST /api/chat`. The route limits the request body to 256 KiB, validates messages and requires a final user turn.
+2. [Keyword retrieval](lib/rag.ts) ranks the bundled articles against that turn. The best three positive matches become model context. The server requests ephemeral caching for the combined prompt and context. Cache hits depend on provider rules and prompt reuse.
+3. The server forwards text and available thinking summaries as server-sent events. The UI can expand the provider summary. It displays source chips only for article IDs that the model reports and retrieval returned. Check cited policies against the original articles.
+4. A final metadata line supplies the estimated mood and escalation suggestion. Missing or invalid mood defaults to neutral. A frustrated mood plus a positive escalation flag shows guidance on reaching support. The demo has no live queue or ticketing integration.
+
+## Verification without a paid account
+
+With no API key in the environment or local dotenv files, run these commands after installation.
+
+```sh
+npm run typecheck
+npm run build
+node --test tests/provider.cjs
+npm audit --omit=dev
+npm run start -- --hostname 127.0.0.1
 ```
 
-## Features
+While the server runs, open another terminal in the project and run `node tests/chat-smoke.cjs`. It checks the page and input errors, including invalid JSON, an oversized body and missing credentials. Set `PORT` if the app uses another port.
 
-- **Real-time streaming** — Claude responses over Server-Sent Events
-- **RAG knowledge base** — keyword search across 10 support articles, cited inline as source chips
-- **Mood detection** — every reply classified `frustrated` / `neutral` / `happy`, surfaced as an emoji badge
-- **Auto-escalation banner** — when frustration looks unresolved, prompts the user to talk to a human
-- **Extended thinking** — Claude's reasoning streamed live into a collapsible panel
-- **Prompt caching** — system prompt + KB context flagged `cache_control: ephemeral` to cut input cost
-- **Polished Tailwind UI** — dark-mode CSS vars, custom animations, auto-resize textarea
+The provider tests start their own production server on port 3198 (override with `TEST_PORT`) and a loopback HTTP fixture. They exercise the Anthropic SDK, retrieval, streaming, metadata validation, rate limiting responses and recovery. Live model quality, billing and cache savings need separate evaluation. The [validation workflow](.github/workflows/validate.yml) runs both suites.
 
-## Environment
+## Deployment and contributions
 
-| Variable | Required | Description |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | Yes | Get it at [console.anthropic.com](https://console.anthropic.com) |
+Run the production server behind an authenticated gateway with per-user rate limits and spend controls before accepting public traffic. Preserve streaming responses and disable proxy buffering for `/api/chat`. The demo does not provide account authentication or tenant isolation.
 
-## Knowledge base topics
+To extend coverage, add an article with a unique ID, title, category, keywords and content. Update retrieval fixtures, rebuild to include the changed JSON and run both suites. Include a sample query and expected article IDs in your PR.
 
-Password reset · Cancellation & refunds · Slow-performance troubleshooting · Subscription upgrades · 2FA · Data export & account deletion · API access · Team management · Mobile app issues · Contacting support.
-
-## Project structure
-
-```
-├── app/
-│   ├── api/chat/route.ts   # Streaming API route (Claude + RAG)
-│   ├── page.tsx            # Main chat UI page
-│   ├── layout.tsx          # Root layout
-│   └── globals.css         # Tailwind base + CSS variables
-├── components/
-│   ├── ChatMessage.tsx     # Message bubble with mood / thinking / citations
-│   └── ChatInput.tsx       # Auto-resize textarea + send
-├── data/
-│   └── knowledge-base.json # 10 support articles (account, billing, security, …)
-└── lib/
-    ├── rag.ts              # Keyword search over the KB
-    └── utils.ts            # Tailwind class merge
-```
-
-## Stack
-
-Next.js 14 (App Router) · TypeScript · `@anthropic-ai/sdk` with streaming + extended thinking + `cache_control: ephemeral` · Tailwind CSS + Radix UI · lucide-react.
-
-## Contributing
-
-PRs welcome. Add articles in `data/knowledge-base.json` — they're indexed on server start; no rebuild needed. New reply classifiers (sentiment, intent, PII) plug into the streamed response handler in `app/api/chat/route.ts`.
-
-## License
-
-MIT — see [LICENSE](./LICENSE).
-
----
-
-### More from Danush
-
-- [ponytail-for-python](https://github.com/Danush-Aries/ponytail-for-python) — code intelligence for Python codebases
-- [Agentic_Systems](https://github.com/Danush-Aries/Agentic_Systems) — reference implementations of agent patterns
-- [autonomous-coding-agent](https://github.com/Danush-Aries/autonomous-coding-agent) — full-auto engineering agent
-- [computer-use-agent](https://github.com/Danush-Aries/computer-use-agent) — Claude drives your desktop via VNC
-- [browser-automation-agent](https://github.com/Danush-Aries/browser-automation-agent) — Claude drives Playwright
-- [blinkchat](https://github.com/Danush-Aries/blinkchat) — realtime chat with vibes
+[MIT license](LICENSE)
