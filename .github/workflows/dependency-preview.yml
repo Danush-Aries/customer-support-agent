@@ -1,0 +1,45 @@
+name: Dependency migration preview
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/dependency-preview.yml'
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve supported Next.js and React versions
+        run: |
+          npm install --save-exact next@16.5.1 react@19.2.4 react-dom@19.2.4
+          npm install --save-dev --save-exact @types/react@19 @types/react-dom@19
+      - name: Preserve candidate manifest and lockfile for review
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          for (const file of ['package.json','package-lock.json']) {
+            const value = JSON.stringify(JSON.parse(fs.readFileSync(file,'utf8')));
+            for (let offset=0;offset<value.length;offset+=2000) console.log('MANIFEST_CHUNK '+file+' '+offset+' '+value.slice(offset,offset+2000));
+          }
+          NODE
+      - run: npx --no-install tsc --noEmit
+      - run: npm run build
+      - name: Start candidate production build and test
+        run: |
+          unset ANTHROPIC_API_KEY
+          npm run start -- --hostname 127.0.0.1 > /tmp/support-server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:3000/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:3000/ >/dev/null
+          node tests/chat-smoke.cjs
+      - name: Check production dependency advisories
+        run: npm audit --omit=dev --audit-level=high
