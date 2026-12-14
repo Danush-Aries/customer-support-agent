@@ -11,7 +11,6 @@ const WELCOME_MESSAGE: Message = {
   role: "assistant",
   content:
     "Hi there! I'm your AI support assistant, powered by Claude. I have access to our knowledge base and can help you with account issues, billing questions, technical problems, and more.\n\nWhat can I help you with today?",
-  mood: "happy",
 };
 
 export default function ChatPage() {
@@ -19,7 +18,7 @@ export default function ChatPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [agentRequested, setAgentRequested] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const pending = useRef<AbortController | null>(null);
 
   // Auto-scroll to bottom
   const scrollToBottom = useCallback(() => {
@@ -49,12 +48,14 @@ export default function ChatPage() {
     };
 
     setMessages((prev) => [...prev, userMessage, streamingMessage]);
+    const request = new AbortController();
+    pending.current = request;
     setIsLoading(true);
 
     try {
       // Build conversation history for the API (exclude streaming placeholder and welcome)
       const history = [...messages, userMessage]
-        .filter((m) => m.id !== "welcome")
+        .filter((m) => m.id !== "welcome" && !m.failed)
         .map((m) => ({
           role: m.role,
           content: m.content,
@@ -62,12 +63,15 @@ export default function ChatPage() {
 
       const response = await fetch("/api/chat", {
         method: "POST",
+        signal: request.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: history }),
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        if (response.status === 503) throw new Error("This demo needs a server API key to answer questions.");
+        if (response.status === 413) throw new Error("Conversation too large. Start a new conversation.");
+        throw new Error("Could not send your message. Please try again.");
       }
 
       if (!response.body) throw new Error("No response body");
@@ -80,7 +84,7 @@ export default function ChatPage() {
       let thinkingText = "";
       let responseText = "";
       let kbSources: KBSource[] = [];
-      let inThinking = false;
+      let complete = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -97,129 +101,125 @@ export default function ChatPage() {
           const data = line.slice(6).trim();
           if (!data) continue;
 
-          try {
-            const event = JSON.parse(data);
+          const event = JSON.parse(data);
 
-            switch (event.type) {
-              case "kb_sources":
-                kbSources = event.sources ?? [];
-                break;
+          switch (event.type) {
+            case "kb_sources":
+              kbSources = event.sources ?? [];
+              break;
 
-              case "thinking_start":
-                inThinking = true;
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? { ...m, thinkingStreaming: true }
-                      : m
-                  )
-                );
-                break;
+            case "thinking_start":
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, thinkingStreaming: true }
+                    : m
+                )
+              );
+              break;
 
-              case "thinking_delta":
-                thinkingText += event.delta ?? "";
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? { ...m, thinking: thinkingText }
-                      : m
-                  )
-                );
-                break;
+            case "thinking_delta":
+              thinkingText += event.delta ?? "";
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, thinking: thinkingText }
+                    : m
+                )
+              );
+              break;
 
-              case "thinking_stop":
-                inThinking = false;
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? { ...m, thinkingStreaming: false }
-                      : m
-                  )
-                );
-                break;
+            case "thinking_stop":
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, thinkingStreaming: false }
+                    : m
+                )
+              );
+              break;
 
-              case "text_start":
-                // Text block starting — nothing special needed
-                break;
+            case "text_start":
+              // Text block starting — nothing special needed
+              break;
 
-              case "text_delta":
-                responseText += event.delta ?? "";
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? { ...m, content: responseText }
-                      : m
-                  )
-                );
-                break;
+            case "text_delta":
+              responseText += event.delta ?? "";
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, content: responseText }
+                    : m
+                )
+              );
+              break;
 
-              case "done":
-                // Finalize the message
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? {
-                          ...m,
-                          content: responseText,
-                          thinking: thinkingText || undefined,
-                          isStreaming: false,
-                          thinkingStreaming: false,
-                          mood: event.mood ?? "neutral",
-                          suggestAgent: event.suggestAgent ?? false,
-                          sources: kbSources.length > 0 ? kbSources : undefined,
-                        }
-                      : m
-                  )
-                );
-                break;
+            case "done":
+              complete = true;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        content: responseText.replace(/(?:^|\n)METADATA:[^\n]*\s*$/, "").trim(),
+                        thinking: thinkingText || undefined,
+                        isStreaming: false,
+                        thinkingStreaming: false,
+                        mood: event.mood ?? "neutral",
+                        suggestAgent: event.suggestAgent ?? false,
+                        sources: kbSources.filter(source => event.sources.includes(source.id)),
+                      }
+                    : m
+                )
+              );
+              break;
 
-              case "error":
-                throw new Error(event.message ?? "Stream error");
-            }
-          } catch {
-            // Skip malformed JSON lines
+            case "error":
+              throw new Error(event.message ?? "Stream error");
           }
         }
       }
+      if (!complete) throw new Error("Response interrupted. Please try again.");
     } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : "Unknown error";
+      if (request.signal.aborted) return;
+      const errorMsg = err instanceof Error && err.constructor === Error
+        ? err.message : "Could not read the reply. Please try again.";
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === `assistant-${Date.now()}` || m.isStreaming
+          m.id === assistantId
             ? {
                 ...m,
-                content: `Sorry, I encountered an error: ${errorMsg}. Please try again.`,
+                content: errorMsg,
+                failed: true,
                 isStreaming: false,
                 thinkingStreaming: false,
-                mood: "neutral",
+                thinking: undefined,
               }
             : m
         )
       );
     } finally {
-      setIsLoading(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
   const handleReset = () => {
+    pending.current?.abort();
+    pending.current = null;
+    setIsLoading(false);
     setMessages([WELCOME_MESSAGE]);
     setAgentRequested(false);
   };
 
   const handleRequestAgent = () => {
     setAgentRequested(true);
-    const agentMessage: Message = {
-      id: `system-${Date.now()}`,
-      role: "assistant",
-      content:
-        "I've noted your request to speak with a human agent. In a real deployment, this would connect you to our support team. Average wait time is under 5 minutes.\n\nIn the meantime, is there anything else I can help clarify?",
-      mood: "neutral",
-    };
-    setMessages((prev) => [...prev, agentMessage]);
   };
 
   return (
-    <div className="flex flex-col h-screen bg-gradient-to-br from-slate-50 to-blue-50">
+    <div className="flex flex-col h-dvh bg-gradient-to-br from-slate-50 to-blue-50">
       {/* Header */}
       <header className="flex-shrink-0 bg-white/80 backdrop-blur-sm border-b border-border shadow-sm">
         <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
@@ -239,14 +239,9 @@ export default function ChatPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Status indicator */}
-            <div className="hidden sm:flex items-center gap-1.5 rounded-full bg-green-50 border border-green-200 px-2.5 py-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-              <span className="text-xs font-medium text-green-700">Online</span>
-            </div>
-
             <button
               onClick={handleReset}
+              aria-label="Start new conversation"
               title="Start new conversation"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
             >
@@ -259,15 +254,16 @@ export default function ChatPage() {
       {/* Agent requested banner */}
       {agentRequested && (
         <div className="flex-shrink-0 bg-amber-50 border-b border-amber-200 py-2 px-4">
-          <p className="text-xs text-amber-700 text-center font-medium">
-            Human agent requested — connecting you to our support team...
+          <p role="status" className="text-xs text-amber-700 text-center font-medium">
+            This demo has no live agents. Contact your service provider through its official support channel.
           </p>
         </div>
       )}
 
       {/* Messages */}
       <div
-        ref={scrollContainerRef}
+        role="log"
+        aria-label="Conversation"
         className="flex-1 overflow-y-auto"
       >
         <div className="max-w-4xl mx-auto px-4 py-6 space-y-6">
