@@ -18,6 +18,7 @@ jobs:
         run: |
           npm install --save-exact next@16.5.1 react@19.2.4 react-dom@19.2.4
           npm install --save-dev --save-exact @types/react@19 @types/react-dom@19
+          npm audit fix --ignore-scripts || test $? -eq 1
       - name: Preserve candidate manifest and lockfile for review
         run: |
           node - <<'NODE'
@@ -42,4 +43,4 @@ jobs:
           curl -fsS http://127.0.0.1:3000/ >/dev/null
           node tests/chat-smoke.cjs
       - name: Check production dependency advisories
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev --audit-level=low
