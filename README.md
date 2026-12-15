@@ -1,6 +1,6 @@
-# Customer Support Agent — Streaming Claude, Extended Thinking, Auto-Escalation
+# Customer Support Agent — Retrieval, streaming and escalation
 
-> **A production-shape support chatbot: RAG over a 10-article knowledge base, mood detection on every reply, an auto-escalation banner when frustration doesn't resolve, extended-thinking blocks streamed live, and ephemeral prompt caching to keep the bill flat.**
+> **A support chatbot prototype: RAG over a 10-article knowledge base, mood detection on every reply, an auto-escalation banner when frustration doesn't resolve, extended-thinking blocks streamed live, and ephemeral prompt caching to keep the bill flat.**
 
 <p align="center">
   <img src="https://img.shields.io/github/actions/workflow/status/Danush-Aries/customer-support-agent/ci.yml?branch=main&style=flat-square" alt="build">
@@ -12,9 +12,9 @@
 
 ## Why this exists
 
-Most "AI support" demos are one-shot Q&A with no state, no citations, and no way to catch the user hitting the roof before they churn. This one covers all three: every reply is classified `frustrated / neutral / happy` and shown as an emoji badge, unresolved frustration flips an auto-escalation banner offering a human handoff, and the extended-thinking panel streams Claude's reasoning live so a support engineer can audit what the model was doing before it answered. RAG over a 10-article KB with inline source chips so nothing is hallucinated policy.
+Most "AI support" demos are one-shot Q&A with no state, no citations, and no way to catch the user hitting the roof before they churn. This one covers all three: every reply is classified `frustrated / neutral / happy` and shown as an emoji badge, unresolved frustration flips an auto-escalation banner offering a human handoff, and the extended-thinking panel streams Claude's reasoning live so a support engineer can audit what the model was doing before it answered. RAG over a 10-article KB with inline source chips to ground responses in the supplied policy articles; generated answers still need verification.
 
-## Try it in 60 seconds
+## Quickstart
 
 ```bash
 git clone https://github.com/Danush-Aries/customer-support-agent.git
