@@ -22,6 +22,7 @@ export interface Message {
   suggestAgent?: boolean;
   isStreaming?: boolean;
   thinkingStreaming?: boolean;
+  failed?: boolean;
 }
 
 interface ChatMessageProps {
@@ -55,6 +56,7 @@ function ThinkingBlock({ text, streaming }: { text: string; streaming?: boolean 
   return (
     <div className="mb-3 rounded-lg border border-violet-200 bg-violet-50 overflow-hidden">
       <button
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
         className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-violet-100 transition-colors"
       >
@@ -123,7 +125,7 @@ function AgentSuggestion({ onRequestAgent }: { onRequestAgent?: () => void }) {
             onClick={onRequestAgent}
             className="mt-2 text-xs font-medium text-amber-800 underline underline-offset-2 hover:text-amber-900"
           >
-            Connect with a human agent
+            How to reach a human agent
           </button>
         </div>
       </div>
@@ -131,14 +133,8 @@ function AgentSuggestion({ onRequestAgent }: { onRequestAgent?: () => void }) {
   );
 }
 
-// Strip the METADATA line from text before displaying
-function cleanContent(content: string): string {
-  return content.replace(/\n?METADATA:\s*\{[^}]*\}\s*$/m, "").trim();
-}
-
 export function ChatMessage({ message, onRequestAgent }: ChatMessageProps) {
   const isUser = message.role === "user";
-  const displayContent = cleanContent(message.content);
 
   return (
     <div
@@ -200,8 +196,8 @@ export function ChatMessage({ message, onRequestAgent }: ChatMessageProps) {
               isUser ? "text-primary-foreground" : "text-foreground"
             )}
           >
-            {displayContent}
-            {message.isStreaming && !message.thinkingStreaming && displayContent && (
+            {message.failed ? <span role="alert">{message.content}</span> : message.content}
+            {message.isStreaming && !message.thinkingStreaming && message.content && (
               <span className="inline-block w-0.5 h-3.5 bg-current ml-0.5 animate-pulse-soft" />
             )}
           </div>

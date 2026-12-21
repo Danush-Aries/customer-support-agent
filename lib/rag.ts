@@ -19,28 +19,18 @@ export interface RAGResult {
  * then returns the top matches with a score above zero.
  */
 export function searchKnowledgeBase(query: string, maxResults = 3): RAGResult {
-  const queryLower = query.toLowerCase();
-  const queryWords = queryLower
-    .split(/\s+/)
-    .filter((w) => w.length > 2);
-
+  const words = new Set(query.toLowerCase().match(/[a-z0-9]+/g) ?? []);
   const scored = (knowledgeBase.articles as KBArticle[]).map((article) => {
+    const title = new Set(article.title.toLowerCase().match(/[a-z0-9]+/g));
     let score = 0;
-
-    // Score by keyword overlap
-    for (const kw of article.keywords) {
-      if (queryLower.includes(kw)) {
-        score += 3;
+    for (const keyword of article.keywords) {
+      if (keyword.split("-").every(part => words.has(part) || words.has(part + "s"))) {
+        score += title.has(keyword) ? 5 : 3;
       }
     }
-
-    // Score by individual word matches in title/content
-    for (const word of queryWords) {
-      if (article.title.toLowerCase().includes(word)) score += 2;
-      if (article.content.toLowerCase().includes(word)) score += 1;
-      if (article.category.toLowerCase().includes(word)) score += 1;
+    for (const word of words) {
+      if (word.length > 3 && title.has(word) && !["your", "with", "from"].includes(word)) score++;
     }
-
     return { article, score };
   });
 
